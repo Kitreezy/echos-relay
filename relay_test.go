@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -139,6 +140,38 @@ func introduceWithKey(t *testing.T, conn *websocket.Conn, name string,
 
 	challenge := receiveKind(t, conn, relay.KindChallenge)
 
+	// Ключ соглашения сервер не разбирает — здесь сойдёт любой набор
+	// байтов, лишь бы его было видно в присутствии.
+	agreementKey := agreementKeyFor(name)
+
+	payload, err := json.Marshal(relay.HelloPayload{
+		PublicKey:      public,
+		Signature:      ed25519.Sign(private, challenge.Payload),
+		AgreementKey:   agreementKey,
+		AgreementProof: ed25519.Sign(private, append([]byte("echos/agreement-key/v1:"), agreementKey...)),
+	})
+	if err != nil {
+		t.Fatalf("hello payload failed: %v", err)
+	}
+
+	send(t, conn, relay.Envelope{Kind: relay.KindHello, Sender: name, Payload: payload})
+}
+
+// agreementKeyFor — устойчивый «ключ соглашения» на имя. Сервер его не
+// проверяет, поэтому это просто 32 узнаваемых байта.
+func agreementKeyFor(name string) []byte {
+	sum := sha256.Sum256([]byte("agreement:" + name))
+	return sum[:]
+}
+
+// introduceWithoutAgreementKey — так представляется старая сборка: только
+// подписывающий ключ и подпись под вызовом.
+func introduceWithoutAgreementKey(t *testing.T, conn *websocket.Conn, name string) {
+	t.Helper()
+
+	public, private := keyFor(name)
+	challenge := receiveKind(t, conn, relay.KindChallenge)
+
 	payload, err := json.Marshal(relay.HelloPayload{
 		PublicKey: public,
 		Signature: ed25519.Sign(private, challenge.Payload),
@@ -173,6 +206,74 @@ func TestPresenceListsEveryoneWhoIntroducedThemselves(t *testing.T) {
 	if names[fingerprintOf("Alice")] != "Alice" || names[fingerprintOf("Bob")] != "Bob" {
 		t.Fatalf("expected Alice and Bob with their own fingerprints, got %v", participants)
 	}
+}
+
+// Ключи из hello доходят до собеседников как есть: без них им нечем
+// шифровать переписку между собой.
+func TestPresenceCarriesKeysFromHello(t *testing.T) {
+	url := startRelay(t)
+
+	alice := dial(t, url)
+	bob := dial(t, url)
+
+	introduce(t, alice, "Alice")
+	introduce(t, bob, "Bob")
+
+	participants := presenceOf(t, alice)
+	for len(participants) < 2 {
+		participants = presenceOf(t, alice)
+	}
+
+	bobPublic, bobPrivate := keyFor("Bob")
+	for _, participant := range participants {
+		if participant.ID != fingerprintOf("Bob") {
+			continue
+		}
+
+		if !bytes.Equal(participant.PublicKey, bobPublic) {
+			t.Fatalf("Bob's public key was not forwarded: %x", participant.PublicKey)
+		}
+		if !bytes.Equal(participant.AgreementKey, agreementKeyFor("Bob")) {
+			t.Fatalf("Bob's agreement key was not forwarded: %x", participant.AgreementKey)
+		}
+
+		binding := append([]byte("echos/agreement-key/v1:"), participant.AgreementKey...)
+		if !ed25519.Verify(bobPublic, binding, participant.AgreementProof) {
+			t.Fatalf("Bob's agreement proof does not verify")
+		}
+		_ = bobPrivate
+		return
+	}
+
+	t.Fatalf("Bob is not in the presence: %v", participants)
+}
+
+// Старая сборка без ключа соглашения подключается по-прежнему: отказывать
+// ей незачем. В присутствии она без ключей — новые клиенты сами решат,
+// что с ней делать.
+func TestClientWithoutAgreementKeyStillJoins(t *testing.T) {
+	url := startRelay(t)
+
+	old := dial(t, url)
+	introduceWithoutAgreementKey(t, old, "Старая")
+
+	participants := presenceOf(t, old)
+
+	if len(participants) != 1 || participants[0].Name != "Старая" {
+		t.Fatalf("old client should be listed, got %v", participants)
+	}
+	if len(participants[0].AgreementKey) != 0 || len(participants[0].AgreementProof) != 0 {
+		t.Fatalf("old client must not gain keys it never sent: %v", participants[0])
+	}
+	if !bytes.Equal(participants[0].PublicKey, fingerprintKey("Старая")) {
+		t.Fatalf("signing key should still be forwarded")
+	}
+}
+
+// fingerprintKey — открытый подписывающий ключ на имя.
+func fingerprintKey(name string) ed25519.PublicKey {
+	public, _ := keyFor(name)
+	return public
 }
 
 func TestMessageReachesTheOtherClient(t *testing.T) {

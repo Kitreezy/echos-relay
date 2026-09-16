@@ -95,8 +95,9 @@ func newUUID() string {
 
 // identity — ключ, которым заглушка подписывает рукопожатие.
 type identity struct {
-	public  ed25519.PublicKey
-	private ed25519.PrivateKey
+	public    ed25519.PublicKey
+	private   ed25519.PrivateKey
+	agreement agreement
 }
 
 // identityFor — устойчивый ключ, выведенный из имени.
@@ -108,12 +109,16 @@ func identityFor(name string) identity {
 	seed := sha256.Sum256([]byte("echos-peer:" + name))
 	private := ed25519.NewKeyFromSeed(seed[:])
 
-	return identity{public: private.Public().(ed25519.PublicKey), private: private}
+	return identity{
+		public:    private.Public().(ed25519.PublicKey),
+		private:   private,
+		agreement: agreementFor(name),
+	}
 }
 
 func freshIdentity() identity {
 	public, private, _ := ed25519.GenerateKey(rand.Reader)
-	return identity{public: public, private: private}
+	return identity{public: public, private: private, agreement: freshAgreement()}
 }
 
 func (i identity) fingerprint() string {
@@ -123,7 +128,9 @@ func (i identity) fingerprint() string {
 
 func (i identity) helloPayload(challenge []byte) ([]byte, error) {
 	return json.Marshal(relay.HelloPayload{
-		PublicKey: i.public,
-		Signature: ed25519.Sign(i.private, challenge),
+		PublicKey:      i.public,
+		Signature:      ed25519.Sign(i.private, challenge),
+		AgreementKey:   i.agreement.public(),
+		AgreementProof: i.agreement.proof(i.private),
 	})
 }

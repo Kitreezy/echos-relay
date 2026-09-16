@@ -23,6 +23,14 @@ type Client struct {
 	mu          sync.RWMutex
 	name        string
 	fingerprint string
+	keys        KeyBundle
+}
+
+// KeyBundle — открытые ключи клиента, как он их прислал в hello.
+type KeyBundle struct {
+	PublicKey      []byte
+	AgreementKey   []byte
+	AgreementProof []byte
 }
 
 func (c *Client) Name() string {
@@ -38,11 +46,19 @@ func (c *Client) Fingerprint() string {
 	return c.fingerprint
 }
 
-func (c *Client) setIdentity(name, fingerprint string) {
+// Keys — ключи, которыми клиент представился.
+func (c *Client) Keys() KeyBundle {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.keys
+}
+
+func (c *Client) setIdentity(name, fingerprint string, keys KeyBundle) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.name = name
 	c.fingerprint = fingerprint
+	c.keys = keys
 }
 
 // HasIntroduced — клиент прислал hello и подпись сошлась. До этого мы не
@@ -80,8 +96,8 @@ func NewHub() *Hub {
 // этого не сломается: конверт всё равно уйдёт тому, чей отпечаток указан.
 //
 // Подпись под nonce к этому моменту уже проверена.
-func (h *Hub) Register(name string, publicKey []byte, client *Client) {
-	client.setIdentity(name, Fingerprint(publicKey))
+func (h *Hub) Register(name string, keys KeyBundle, client *Client) {
+	client.setIdentity(name, Fingerprint(keys.PublicKey), keys)
 }
 
 func (h *Hub) Add() *Client {
@@ -138,9 +154,13 @@ func (h *Hub) Presence() []Participant {
 		}
 
 		seen[fingerprint] = true
+		keys := client.Keys()
 		participants = append(participants, Participant{
-			ID:   fingerprint,
-			Name: client.Name(),
+			ID:             fingerprint,
+			Name:           client.Name(),
+			PublicKey:      keys.PublicKey,
+			AgreementKey:   keys.AgreementKey,
+			AgreementProof: keys.AgreementProof,
 		})
 	}
 

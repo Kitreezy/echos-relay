@@ -41,6 +41,9 @@ type peer struct {
 	mu sync.Mutex
 	// room — кто сейчас в комнате, по отпечаткам.
 	room map[string]string
+	// ciphers — ключ переписки с каждым, чьи ключи прошли проверку.
+	// Кто её не прошёл, в room не попадает: писать ему нечем.
+	ciphers map[string]*conversationCipher
 	// wall — своя стена. Заглушка её помнит, иначе отвечать на просьбу
 	// показать стену было бы нечем.
 	wall []Stroke
@@ -151,8 +154,19 @@ func (p *peer) listen(ctx context.Context) {
 			p.handlePresence(envelope)
 
 		case relay.KindMessage:
+			p.mu.Lock()
+			cipher := p.ciphers[envelope.Sender]
+			p.mu.Unlock()
+			if cipher == nil {
+				fmt.Printf("\nсообщение от %s без ключа — выброшено\n> ", envelope.Sender)
+				continue
+			}
+
 			var message Message
-			json.Unmarshal(envelope.Payload, &message)
+			if err := cipher.open(envelope.Payload, envelope.Sender, p.me.fingerprint(), &message); err != nil {
+				fmt.Printf("\nсообщение от %s не открылось: %v\n> ", p.nameOf(envelope.Sender), err)
+				continue
+			}
 			fmt.Printf("\n[%s] %s\n> ", p.nameOf(envelope.Sender), message.Text)
 
 		case relay.KindTyping:
@@ -192,14 +206,35 @@ func (p *peer) handlePresence(envelope relay.Envelope) {
 
 	p.mu.Lock()
 	p.room = map[string]string{}
+	p.ciphers = map[string]*conversationCipher{}
+	skipped := 0
 	for _, participant := range participants {
-		if participant.ID != p.me.fingerprint() {
-			p.room[participant.ID] = participant.Name
+		if participant.ID == p.me.fingerprint() {
+			continue
 		}
+
+		theirKey, err := verifiedPeer(participant)
+		if err != nil {
+			skipped++
+			continue
+		}
+		cipher, err := newConversationCipher(p.me.agreement, p.me.fingerprint(),
+			theirKey, participant.ID)
+		if err != nil {
+			skipped++
+			continue
+		}
+
+		p.room[participant.ID] = participant.Name
+		p.ciphers[participant.ID] = cipher
 	}
 	others := len(p.room)
 	p.mu.Unlock()
 
+	if skipped > 0 {
+		fmt.Printf("\nв комнате ещё %d, «who» покажет кто; %d без ключей — им не написать\n> ", others, skipped)
+		return
+	}
 	fmt.Printf("\nв комнате ещё %d, «who» покажет кто\n> ", others)
 }
 
@@ -361,12 +396,24 @@ func (p *peer) say(ctx context.Context, text string) {
 		return
 	}
 
-	payload, _ := json.Marshal(Message{
+	p.mu.Lock()
+	cipher := p.ciphers[target]
+	p.mu.Unlock()
+	if cipher == nil {
+		fmt.Println("  с этим собеседником нет ключа переписки")
+		return
+	}
+
+	payload, err := cipher.seal(Message{
 		ID:         strings.ToUpper(newUUID()),
 		Text:       text,
 		SenderName: p.name,
 		Timestamp:  float64(time.Now().UnixNano()) / 1e9,
-	})
+	}, p.me.fingerprint(), target)
+	if err != nil {
+		fmt.Println("  не удалось запечатать:", err)
+		return
+	}
 
 	p.send(ctx, relay.Envelope{
 		Kind:      relay.KindMessage,

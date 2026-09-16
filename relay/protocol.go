@@ -45,6 +45,17 @@ const (
 type Participant struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+
+	// Ключи, которыми человек представился. Собеседникам они нужны, чтобы
+	// шифровать переписку между собой: релей её не читает. Сервер только
+	// передаёт их дальше — проверять привязку ключа соглашения к личности
+	// должны те, кто ей пользуется.
+	//
+	// omitempty ради старых клиентов: у них ключа соглашения нет, и пустое
+	// поле в списке их не сломает.
+	PublicKey      []byte `json:"publicKey,omitempty"`
+	AgreementKey   []byte `json:"agreementKey,omitempty"`
+	AgreementProof []byte `json:"agreementProof,omitempty"`
 }
 
 // Envelope — то, что ходит по сокету.
@@ -88,9 +99,15 @@ func (e Envelope) Encode() ([]byte, error) {
 //
 // Ключ приходит целиком, а не отпечатком: проверить подпись по отпечатку
 // нельзя, а хранить чужие ключи между запусками релею негде.
+//
+// Ключ соглашения и подпись под ним — для собеседников, не для сервера.
+// Необязательны: старая сборка их не шлёт, и отказывать ей в подключении
+// незачем — просто новые клиенты не смогут ей писать.
 type HelloPayload struct {
-	PublicKey []byte `json:"publicKey"`
-	Signature []byte `json:"signature"`
+	PublicKey      []byte `json:"publicKey"`
+	Signature      []byte `json:"signature"`
+	AgreementKey   []byte `json:"agreementKey,omitempty"`
+	AgreementProof []byte `json:"agreementProof,omitempty"`
 }
 
 func DecodeHello(payload []byte) (HelloPayload, error) {

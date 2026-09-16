@@ -148,7 +148,11 @@ func (h *WS) authenticate(conn *websocket.Conn, client *relay.Client, envelope r
 		return false
 	}
 
-	h.Hub.Register(envelope.Sender, hello.PublicKey, client)
+	h.Hub.Register(envelope.Sender, relay.KeyBundle{
+		PublicKey:      hello.PublicKey,
+		AgreementKey:   hello.AgreementKey,
+		AgreementProof: hello.AgreementProof,
+	}, client)
 	return true
 }
 
