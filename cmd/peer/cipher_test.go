@@ -50,13 +50,13 @@ func TestBothSidesDeriveTheSameKey(t *testing.T) {
 	aliceSide := cipherBetween(t, alice, bob)
 	bobSide := cipherBetween(t, bob, alice)
 
-	sealed, err := aliceSide.seal(Message{Text: "привет"}, alice.fingerprint(), bob.fingerprint())
+	sealed, err := aliceSide.seal(Message{Text: "привет"}, kindMessage, alice.fingerprint(), bob.fingerprint())
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	var opened Message
-	if err := bobSide.open(sealed, alice.fingerprint(), bob.fingerprint(), &opened); err != nil {
+	if err := bobSide.open(sealed, kindMessage, alice.fingerprint(), bob.fingerprint(), &opened); err != nil {
 		t.Fatalf("Bob could not open: %v", err)
 	}
 	if opened.Text != "привет" {
@@ -64,7 +64,7 @@ func TestBothSidesDeriveTheSameKey(t *testing.T) {
 	}
 
 	// Отражённый конверт не откроется: направление входит в проверку.
-	if err := aliceSide.open(sealed, bob.fingerprint(), alice.fingerprint(), &opened); err == nil {
+	if err := aliceSide.open(sealed, kindMessage, bob.fingerprint(), alice.fingerprint(), &opened); err == nil {
 		t.Fatal("reflected envelope must not open")
 	}
 }
@@ -72,15 +72,33 @@ func TestBothSidesDeriveTheSameKey(t *testing.T) {
 // Новая сессия — новый ключ: записанное в прошлой не открыть.
 func TestNewSessionCannotOpenThePreviousOne(t *testing.T) {
 	alice, bob := fixedPair(t)
-	recorded, _ := cipherBetween(t, alice, bob).seal(Message{Text: "что было"}, alice.fingerprint(), bob.fingerprint())
+	recorded, _ := cipherBetween(t, alice, bob).seal(Message{Text: "что было"}, kindMessage, alice.fingerprint(), bob.fingerprint())
 
 	alice.session = freshAgreement()
 	bob.session = freshAgreement()
 	later := cipherBetween(t, bob, alice)
 
 	var opened Message
-	if err := later.open(recorded, alice.fingerprint(), bob.fingerprint(), &opened); err == nil {
+	if err := later.open(recorded, kindMessage, alice.fingerprint(), bob.fingerprint(), &opened); err == nil {
 		t.Fatal("past session must stay closed")
+	}
+}
+
+// Росчерк, выданный за сообщение, не открывается: род входит в проверку.
+func TestKindIsPartOfTheSeal(t *testing.T) {
+	alice, bob := fixedPair(t)
+	aliceSide := cipherBetween(t, alice, bob)
+	bobSide := cipherBetween(t, bob, alice)
+
+	sealed, _ := aliceSide.seal(Stroke{Author: alice.fingerprint()}, kindStroke, alice.fingerprint(), bob.fingerprint())
+
+	var asMessage Message
+	if err := bobSide.open(sealed, kindMessage, alice.fingerprint(), bob.fingerprint(), &asMessage); err == nil {
+		t.Fatal("stroke must not open as a message")
+	}
+	var asStroke Stroke
+	if err := bobSide.open(sealed, kindStroke, alice.fingerprint(), bob.fingerprint(), &asStroke); err != nil {
+		t.Fatalf("stroke must open as a stroke: %v", err)
 	}
 }
 
@@ -148,7 +166,7 @@ func TestVectorForSwift(t *testing.T) {
 		Text:       "из Go в Swift",
 		SenderName: "Alice",
 		Timestamp:  1_700_000_000,
-	}, alice.fingerprint(), bob.fingerprint())
+	}, kindMessage, alice.fingerprint(), bob.fingerprint())
 	if err != nil {
 		t.Fatal(err)
 	}

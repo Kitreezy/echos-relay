@@ -158,11 +158,18 @@ func newConversationCipher(mine agreement, mySession agreement, myFingerprint st
 	return &conversationCipher{aead: aead}, nil
 }
 
-func associatedData(sender, recipient string) []byte {
-	return []byte("echos/message/v1:" + sender + ">" + recipient)
+// Род содержимого входит в проверяемые данные — как в приложении.
+const (
+	kindMessage = "message"
+	kindStroke  = "stroke"
+	kindWall    = "wall"
+)
+
+func associatedData(kind, sender, recipient string) []byte {
+	return []byte("echos/" + kind + "/v1:" + sender + ">" + recipient)
 }
 
-func (c *conversationCipher) seal(value any, sender, recipient string) ([]byte, error) {
+func (c *conversationCipher) seal(value any, kind, sender, recipient string) ([]byte, error) {
 	plaintext, err := json.Marshal(value)
 	if err != nil {
 		return nil, err
@@ -175,12 +182,12 @@ func (c *conversationCipher) seal(value any, sender, recipient string) ([]byte, 
 
 	// CryptoKit хранит combined как nonce + шифртекст + тег; Seal в Go
 	// отдаёт шифртекст + тег, nonce приписываем спереди сами.
-	box := c.aead.Seal(nonce, nonce, plaintext, associatedData(sender, recipient))
+	box := c.aead.Seal(nonce, nonce, plaintext, associatedData(kind, sender, recipient))
 
 	return json.Marshal(sealedPayload{Version: sealedVersion, Box: box})
 }
 
-func (c *conversationCipher) open(payload []byte, sender, recipient string, into any) error {
+func (c *conversationCipher) open(payload []byte, kind, sender, recipient string, into any) error {
 	var sealed sealedPayload
 	if err := json.Unmarshal(payload, &sealed); err != nil {
 		return err
@@ -195,7 +202,7 @@ func (c *conversationCipher) open(payload []byte, sender, recipient string, into
 	}
 
 	plaintext, err := c.aead.Open(nil, sealed.Box[:size], sealed.Box[size:],
-		associatedData(sender, recipient))
+		associatedData(kind, sender, recipient))
 	if err != nil {
 		return err
 	}

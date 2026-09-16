@@ -166,7 +166,7 @@ func (p *peer) listen(ctx context.Context) {
 			}
 
 			var message Message
-			if err := cipher.open(envelope.Payload, envelope.Sender, p.me.fingerprint(), &message); err != nil {
+			if err := cipher.open(envelope.Payload, kindMessage, envelope.Sender, p.me.fingerprint(), &message); err != nil {
 				fmt.Printf("\nсообщение от %s не открылось: %v\n> ", p.nameOf(envelope.Sender), err)
 				continue
 			}
@@ -180,8 +180,15 @@ func (p *peer) listen(ctx context.Context) {
 			}
 
 		case relay.KindStroke:
+			cipher := p.cipherFor(envelope.Sender)
+			if cipher == nil {
+				continue
+			}
 			var stroke Stroke
-			json.Unmarshal(envelope.Payload, &stroke)
+			if err := cipher.open(envelope.Payload, kindStroke, envelope.Sender, p.me.fingerprint(), &stroke); err != nil {
+				fmt.Printf("\nросчерк от %s не открылся: %v\n> ", p.nameOf(envelope.Sender), err)
+				continue
+			}
 			p.mu.Lock()
 			p.wall = append(p.wall, stroke)
 			count := len(p.wall)
@@ -193,8 +200,15 @@ func (p *peer) listen(ctx context.Context) {
 			p.answerWall(ctx, envelope.Sender)
 
 		case relay.KindWallState:
+			cipher := p.cipherFor(envelope.Sender)
+			if cipher == nil {
+				continue
+			}
 			var strokes []Stroke
-			json.Unmarshal(envelope.Payload, &strokes)
+			if err := cipher.open(envelope.Payload, kindWall, envelope.Sender, p.me.fingerprint(), &strokes); err != nil {
+				fmt.Printf("\nстена от %s не открылась: %v\n> ", p.nameOf(envelope.Sender), err)
+				continue
+			}
 			fmt.Printf("\nстена %s: %d росчерков\n> ",
 				p.nameOf(envelope.Sender), len(strokes))
 		}
@@ -241,13 +255,26 @@ func (p *peer) handlePresence(envelope relay.Envelope) {
 	fmt.Printf("\nв комнате ещё %d, «who» покажет кто\n> ", others)
 }
 
+// cipherFor — шифр с собеседником, если его ключи прошли проверку.
+func (p *peer) cipherFor(address string) *conversationCipher {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ciphers[address]
+}
+
 // answerWall отдаёт свою стену тому, кто спросил.
 func (p *peer) answerWall(ctx context.Context, asker string) {
 	p.mu.Lock()
 	wall := append([]Stroke{}, p.wall...)
 	p.mu.Unlock()
 
-	payload, err := json.Marshal(wall)
+	cipher := p.cipherFor(asker)
+	if cipher == nil {
+		fmt.Printf("\n%s спросил стену, но ключа с ним нет\n> ", asker)
+		return
+	}
+
+	payload, err := cipher.seal(wall, kindWall, p.me.fingerprint(), asker)
 	if err != nil {
 		return
 	}
@@ -412,7 +439,7 @@ func (p *peer) say(ctx context.Context, text string) {
 		Text:       text,
 		SenderName: p.name,
 		Timestamp:  float64(time.Now().UnixNano()) / 1e9,
-	}, p.me.fingerprint(), target)
+	}, kindMessage, p.me.fingerprint(), target)
 	if err != nil {
 		fmt.Println("  не удалось запечатать:", err)
 		return
@@ -459,8 +486,18 @@ func (p *peer) draw(ctx context.Context) {
 		return
 	}
 
+	cipher := p.cipherFor(target)
+	if cipher == nil {
+		fmt.Println("  с этим собеседником нет ключа переписки")
+		return
+	}
+
 	stroke := newStroke(p.me.fingerprint(), diagonal())
-	payload, _ := json.Marshal(stroke)
+	payload, err := cipher.seal(stroke, kindStroke, p.me.fingerprint(), target)
+	if err != nil {
+		fmt.Println("  не удалось запечатать:", err)
+		return
+	}
 
 	p.send(ctx, relay.Envelope{
 		Kind:      relay.KindStroke,
