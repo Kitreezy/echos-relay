@@ -104,6 +104,9 @@ func (p *peer) connect(ctx context.Context, url string) error {
 			continue
 		}
 
+		// Новое подключение — новый сессионный ключ.
+		p.me.session = freshAgreement()
+
 		payload, err := p.me.helloPayload(envelope.Payload)
 		if err != nil {
 			return err
@@ -213,13 +216,13 @@ func (p *peer) handlePresence(envelope relay.Envelope) {
 			continue
 		}
 
-		theirKey, err := verifiedPeer(participant)
+		theirKeys, err := verifiedPeer(participant)
 		if err != nil {
 			skipped++
 			continue
 		}
-		cipher, err := newConversationCipher(p.me.agreement, p.me.fingerprint(),
-			theirKey, participant.ID)
+		cipher, err := newConversationCipher(p.me.agreement, p.me.session, p.me.fingerprint(),
+			theirKeys, participant.ID)
 		if err != nil {
 			skipped++
 			continue

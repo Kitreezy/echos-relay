@@ -31,6 +31,8 @@ type KeyBundle struct {
 	PublicKey      []byte
 	AgreementKey   []byte
 	AgreementProof []byte
+	SessionKey     []byte
+	SessionProof   []byte
 }
 
 func (c *Client) Name() string {
@@ -161,6 +163,8 @@ func (h *Hub) Presence() []Participant {
 			PublicKey:      keys.PublicKey,
 			AgreementKey:   keys.AgreementKey,
 			AgreementProof: keys.AgreementProof,
+			SessionKey:     keys.SessionKey,
+			SessionProof:   keys.SessionProof,
 		})
 	}
 

@@ -152,6 +152,8 @@ func (h *WS) authenticate(conn *websocket.Conn, client *relay.Client, envelope r
 		PublicKey:      hello.PublicKey,
 		AgreementKey:   hello.AgreementKey,
 		AgreementProof: hello.AgreementProof,
+		SessionKey:     hello.SessionKey,
+		SessionProof:   hello.SessionProof,
 	}, client)
 	return true
 }
