@@ -20,15 +20,17 @@ import (
 
 // Шифрование переписки — то же, что в приложении, иначе оно не прочитает.
 //
-// Ключ пары выводится из X25519 через HKDF-SHA256 с фиксированной солью и
-// адресами в отсортированном порядке, сообщение запечатывается AES-GCM, а
-// направление входит в дополнительные данные. Константы должны совпадать
-// с ConversationCipher.swift байт в байт.
+// Ключ пары выводится через HKDF-SHA256 из двух секретов X25519 —
+// сессионного и статического, — с фиксированной солью и адресами в
+// отсортированном порядке; сообщение запечатывается AES-GCM, а направление
+// входит в дополнительные данные. Константы должны совпадать с
+// ConversationCipher.swift байт в байт.
 
 const (
 	bindingPrefix = "echos/agreement-key/v1:"
-	hkdfSalt      = "echos/e2e/v1"
-	sealedVersion = 1
+	sessionPrefix = "echos/session-key/v1:"
+	hkdfSalt      = "echos/e2e/v2"
+	sealedVersion = 2
 )
 
 // sealedPayload — то, что лежит в конверте вместо открытого сообщения.
@@ -68,6 +70,18 @@ func (a agreement) proof(signing ed25519.PrivateKey) []byte {
 	return ed25519.Sign(signing, append([]byte(bindingPrefix), a.public()...))
 }
 
+// sessionProof — та же привязка, но со своим префиксом: подпись под
+// статическим ключом не должна сходить за подпись под сессионным.
+func (a agreement) sessionProof(signing ed25519.PrivateKey) []byte {
+	return ed25519.Sign(signing, append([]byte(sessionPrefix), a.public()...))
+}
+
+// verifiedPeerKeys — оба ключа собеседника после проверки.
+type verifiedPeerKeys struct {
+	agreement *ecdh.PublicKey
+	session   *ecdh.PublicKey
+}
+
 // conversationCipher — ключ переписки с одним собеседником.
 type conversationCipher struct {
 	aead cipher.AEAD
@@ -76,25 +90,34 @@ type conversationCipher struct {
 // verifiedPeer проверяет ключи из присутствия так же, как приложение:
 // ключи разбираются, подпись под ключом соглашения сходится, отпечаток
 // совпадает с адресом.
-func verifiedPeer(participant relay.Participant) (*ecdh.PublicKey, error) {
+func verifiedPeer(participant relay.Participant) (*verifiedPeerKeys, error) {
 	if len(participant.PublicKey) != ed25519.PublicKeySize {
 		return nil, errors.New("нет подписывающего ключа")
 	}
 	if fp := fingerprintOfKey(participant.PublicKey); fp != participant.ID {
 		return nil, fmt.Errorf("ключ не от этого адреса: %s ≠ %s", fp, participant.ID)
 	}
+	signing := ed25519.PublicKey(participant.PublicKey)
 
-	key, err := ecdh.X25519().NewPublicKey(participant.AgreementKey)
+	agreement, err := ecdh.X25519().NewPublicKey(participant.AgreementKey)
 	if err != nil {
 		return nil, errors.New("нет ключа соглашения")
 	}
-
 	binding := append([]byte(bindingPrefix), participant.AgreementKey...)
-	if !ed25519.Verify(ed25519.PublicKey(participant.PublicKey), binding, participant.AgreementProof) {
+	if !ed25519.Verify(signing, binding, participant.AgreementProof) {
 		return nil, errors.New("ключ соглашения не подтверждён подписью")
 	}
 
-	return key, nil
+	session, err := ecdh.X25519().NewPublicKey(participant.SessionKey)
+	if err != nil {
+		return nil, errors.New("нет сессионного ключа")
+	}
+	sessionBinding := append([]byte(sessionPrefix), participant.SessionKey...)
+	if !ed25519.Verify(signing, sessionBinding, participant.SessionProof) {
+		return nil, errors.New("сессионный ключ не подтверждён подписью")
+	}
+
+	return &verifiedPeerKeys{agreement: agreement, session: session}, nil
 }
 
 func fingerprintOfKey(publicKey []byte) string {
@@ -102,9 +125,15 @@ func fingerprintOfKey(publicKey []byte) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-func newConversationCipher(mine agreement, myFingerprint string,
-	theirs *ecdh.PublicKey, theirFingerprint string) (*conversationCipher, error) {
-	secret, err := mine.private.ECDH(theirs)
+// newConversationCipher выводит ключ на сессию. Порядок секретов
+// фиксирован: сессионный, потом статический — как в приложении.
+func newConversationCipher(mine agreement, mySession agreement, myFingerprint string,
+	theirs *verifiedPeerKeys, theirFingerprint string) (*conversationCipher, error) {
+	ephemeral, err := mySession.private.ECDH(theirs.session)
+	if err != nil {
+		return nil, err
+	}
+	longTerm, err := mine.private.ECDH(theirs.agreement)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +141,7 @@ func newConversationCipher(mine agreement, myFingerprint string,
 	pair := []string{myFingerprint, theirFingerprint}
 	sort.Strings(pair)
 
-	key, err := hkdf.Key(sha256.New, secret, []byte(hkdfSalt), strings.Join(pair, "|"), 32)
+	key, err := hkdf.Key(sha256.New, append(ephemeral, longTerm...), []byte(hkdfSalt), strings.Join(pair, "|"), 32)
 	if err != nil {
 		return nil, err
 	}

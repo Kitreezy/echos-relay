@@ -98,6 +98,10 @@ type identity struct {
 	public    ed25519.PublicKey
 	private   ed25519.PrivateKey
 	agreement agreement
+
+	// session — ключ на текущее подключение. Меняется в connect: прошлая
+	// сессия остаётся закрытой даже утёкшими долгими ключами.
+	session agreement
 }
 
 // identityFor — устойчивый ключ, выведенный из имени.
@@ -132,5 +136,7 @@ func (i identity) helloPayload(challenge []byte) ([]byte, error) {
 		Signature:      ed25519.Sign(i.private, challenge),
 		AgreementKey:   i.agreement.public(),
 		AgreementProof: i.agreement.proof(i.private),
+		SessionKey:     i.session.public(),
+		SessionProof:   i.session.sessionProof(i.private),
 	})
 }

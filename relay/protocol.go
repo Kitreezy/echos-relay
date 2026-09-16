@@ -56,6 +56,12 @@ type Participant struct {
 	PublicKey      []byte `json:"publicKey,omitempty"`
 	AgreementKey   []byte `json:"agreementKey,omitempty"`
 	AgreementProof []byte `json:"agreementProof,omitempty"`
+
+	// Сессионный ключ — свой на каждое подключение. Из него собеседники
+	// выводят ключ переписки на эту сессию; прошлые сессии остаются
+	// закрытыми, даже если долгие ключи однажды утекут.
+	SessionKey   []byte `json:"sessionKey,omitempty"`
+	SessionProof []byte `json:"sessionProof,omitempty"`
 }
 
 // Envelope — то, что ходит по сокету.
@@ -108,6 +114,8 @@ type HelloPayload struct {
 	Signature      []byte `json:"signature"`
 	AgreementKey   []byte `json:"agreementKey,omitempty"`
 	AgreementProof []byte `json:"agreementProof,omitempty"`
+	SessionKey     []byte `json:"sessionKey,omitempty"`
+	SessionProof   []byte `json:"sessionProof,omitempty"`
 }
 
 func DecodeHello(payload []byte) (HelloPayload, error) {

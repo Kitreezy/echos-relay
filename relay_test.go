@@ -140,15 +140,18 @@ func introduceWithKey(t *testing.T, conn *websocket.Conn, name string,
 
 	challenge := receiveKind(t, conn, relay.KindChallenge)
 
-	// Ключ соглашения сервер не разбирает — здесь сойдёт любой набор
+	// Ключи соглашения сервер не разбирает — здесь сойдёт любой набор
 	// байтов, лишь бы его было видно в присутствии.
 	agreementKey := agreementKeyFor(name)
+	sessionKey := agreementKeyFor("session:" + name)
 
 	payload, err := json.Marshal(relay.HelloPayload{
 		PublicKey:      public,
 		Signature:      ed25519.Sign(private, challenge.Payload),
 		AgreementKey:   agreementKey,
 		AgreementProof: ed25519.Sign(private, append([]byte("echos/agreement-key/v1:"), agreementKey...)),
+		SessionKey:     sessionKey,
+		SessionProof:   ed25519.Sign(private, append([]byte("echos/session-key/v1:"), sessionKey...)),
 	})
 	if err != nil {
 		t.Fatalf("hello payload failed: %v", err)
@@ -241,6 +244,14 @@ func TestPresenceCarriesKeysFromHello(t *testing.T) {
 		if !ed25519.Verify(bobPublic, binding, participant.AgreementProof) {
 			t.Fatalf("Bob's agreement proof does not verify")
 		}
+
+		if !bytes.Equal(participant.SessionKey, agreementKeyFor("session:Bob")) {
+			t.Fatalf("Bob's session key was not forwarded: %x", participant.SessionKey)
+		}
+		sessionBinding := append([]byte("echos/session-key/v1:"), participant.SessionKey...)
+		if !ed25519.Verify(bobPublic, sessionBinding, participant.SessionProof) {
+			t.Fatalf("Bob's session proof does not verify")
+		}
 		_ = bobPrivate
 		return
 	}
@@ -262,7 +273,8 @@ func TestClientWithoutAgreementKeyStillJoins(t *testing.T) {
 	if len(participants) != 1 || participants[0].Name != "Старая" {
 		t.Fatalf("old client should be listed, got %v", participants)
 	}
-	if len(participants[0].AgreementKey) != 0 || len(participants[0].AgreementProof) != 0 {
+	if len(participants[0].AgreementKey) != 0 || len(participants[0].AgreementProof) != 0 ||
+		len(participants[0].SessionKey) != 0 || len(participants[0].SessionProof) != 0 {
 		t.Fatalf("old client must not gain keys it never sent: %v", participants[0])
 	}
 	if !bytes.Equal(participants[0].PublicKey, fingerprintKey("Старая")) {
