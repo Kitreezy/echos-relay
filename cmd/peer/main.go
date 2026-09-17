@@ -78,6 +78,7 @@ func main() {
 	fmt.Println("«?» — список команд, «q» — выход")
 
 	go p.listen(ctx)
+	go p.keepAlive(ctx)
 	p.readCommands(ctx)
 }
 
@@ -141,6 +142,30 @@ func (p *peer) send(ctx context.Context, envelope relay.Envelope) error {
 }
 
 // MARK: - Входящее
+
+// keepAlive пингует релей сам.
+//
+// Прокси Render закрывает соединение после минуты тишины, и трафик должен
+// идти в обе стороны. Приложение это делает; собеседник без этого падал
+// через минуту, и проверить что-то дольше минуты было нельзя.
+func (p *peer) keepAlive(ctx context.Context) {
+	ticker := time.NewTicker(25 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			err := p.conn.Ping(pingCtx)
+			cancel()
+			if err != nil {
+				return
+			}
+		}
+	}
+}
 
 func (p *peer) listen(ctx context.Context) {
 	for {
