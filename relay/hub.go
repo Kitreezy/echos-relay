@@ -33,6 +33,7 @@ type KeyBundle struct {
 	AgreementProof []byte
 	SessionKey     []byte
 	SessionProof   []byte
+	Attested       bool
 }
 
 func (c *Client) Name() string {
@@ -165,6 +166,7 @@ func (h *Hub) Presence() []Participant {
 			AgreementProof: keys.AgreementProof,
 			SessionKey:     keys.SessionKey,
 			SessionProof:   keys.SessionProof,
+			Attested:       keys.Attested,
 		})
 	}
 

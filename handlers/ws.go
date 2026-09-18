@@ -16,6 +16,9 @@ import (
 type WS struct {
 	Hub *relay.Hub
 	Cfg config.Config
+
+	// Attest — проверка App Attest. nil — как политика off.
+	Attest *Attestation
 }
 
 func (h *WS) Serve(w http.ResponseWriter, r *http.Request) {
@@ -148,12 +151,23 @@ func (h *WS) authenticate(conn *websocket.Conn, client *relay.Client, envelope r
 		return false
 	}
 
+	// Подпись доказала, что ключ у клиента есть. App Attest доказывает,
+	// что ключ создало наше приложение на настоящем устройстве, — если
+	// политика этого требует или клиент это умеет.
+	attested, err := h.Attest.Check(hello, client.Nonce)
+	if err != nil {
+		log.Printf("'%s' failed attestation: %v", envelope.Sender, err)
+		conn.Close(websocket.StatusPolicyViolation, "bad attestation")
+		return false
+	}
+
 	h.Hub.Register(envelope.Sender, relay.KeyBundle{
 		PublicKey:      hello.PublicKey,
 		AgreementKey:   hello.AgreementKey,
 		AgreementProof: hello.AgreementProof,
 		SessionKey:     hello.SessionKey,
 		SessionProof:   hello.SessionProof,
+		Attested:       attested,
 	}, client)
 	return true
 }

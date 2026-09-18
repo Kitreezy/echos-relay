@@ -18,7 +18,10 @@ func main() {
 	cfg := config.Load()
 	hub := relay.NewHub()
 
-	ws := &handlers.WS{Hub: hub, Cfg: cfg}
+	ws := &handlers.WS{Hub: hub, Cfg: cfg, Attest: handlers.NewAttestation(cfg, nil)}
+	if cfg.AppAttest != config.AppAttestOff {
+		log.Printf("app attest: %s, app %q, %s", cfg.AppAttest, cfg.AppAttestAppID, cfg.AppAttestEnvironment)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", handlers.Health)

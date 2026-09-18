@@ -62,6 +62,11 @@ type Participant struct {
 	// закрытыми, даже если долгие ключи однажды утекут.
 	SessionKey   []byte `json:"sessionKey,omitempty"`
 	SessionProof []byte `json:"sessionProof,omitempty"`
+
+	// Attested — ключ личности подтверждён устройством через App Attest.
+	// Собеседникам это знать полезно: с таким ключом точно говорит наше
+	// приложение на настоящем iPhone, а не чей-то скрипт.
+	Attested bool `json:"attested,omitempty"`
 }
 
 // Envelope — то, что ходит по сокету.
@@ -116,6 +121,32 @@ type HelloPayload struct {
 	AgreementProof []byte `json:"agreementProof,omitempty"`
 	SessionKey     []byte `json:"sessionKey,omitempty"`
 	SessionProof   []byte `json:"sessionProof,omitempty"`
+
+	// App Attest, если приложение его умеет. Все четыре поля либо есть,
+	// либо нет.
+	//
+	// Аттестация приходит при каждом подключении, а не один раз: релей
+	// между перезапусками ничего не помнит, а аттестовать ключ повторно
+	// Apple не даёт. Переигрывать её бессмысленно — она доказывает только
+	// то, что ключ живёт в Secure Enclave нашего приложения, а свежесть
+	// подключения доказывает assertion под текущим вызовом.
+	AttestKeyID     []byte `json:"attestKeyId,omitempty"`
+	Attestation     []byte `json:"attestation,omitempty"`
+	AttestChallenge []byte `json:"attestChallenge,omitempty"`
+	Assertion       []byte `json:"assertion,omitempty"`
+}
+
+// HasAttestation — приложение прислало всё, что нужно для проверки.
+func (h HelloPayload) HasAttestation() bool {
+	return len(h.AttestKeyID) > 0 && len(h.Attestation) > 0 &&
+		len(h.AttestChallenge) > 0 && len(h.Assertion) > 0
+}
+
+// AssertionClientData — то, что приложение подписывает assertion'ом:
+// вызов релея и ключ личности вместе. Так устройство ручается не вообще
+// за себя, а за этот Ed25519-ключ в этом подключении.
+func AssertionClientData(nonce, publicKey []byte) []byte {
+	return append(append([]byte{}, nonce...), publicKey...)
 }
 
 func DecodeHello(payload []byte) (HelloPayload, error) {
