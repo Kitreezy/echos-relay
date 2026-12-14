@@ -90,6 +90,10 @@ func (h *WS) read(ctx context.Context, conn *websocket.Conn, client *relay.Clien
 			log.Printf("'%s' joined (%s)", client.Name(), client.Fingerprint())
 			h.Hub.BroadcastPresence()
 
+			// Накопленное — после присутствия: собеседник должен сначала
+			// узнать ключи, иначе не сможет открыть сообщения.
+			h.Hub.DeliverQueued(ctx, client)
+
 		case relay.KindMessage, relay.KindTyping, relay.KindStroke,
 			relay.KindWallRequest, relay.KindWallState:
 			if !client.HasIntroduced() {
@@ -107,7 +111,19 @@ func (h *WS) read(ctx context.Context, conn *websocket.Conn, client *relay.Clien
 			// Адресный конверт уходит одному. Остальных он не касается:
 			// росчерк на стене Bob — не дело Carol.
 			if envelope.Recipient != "" {
-				if !h.Hub.RelayTo(stamped, envelope.Recipient, client) {
+				if h.Hub.RelayTo(stamped, envelope.Recipient, client) {
+					continue
+				}
+
+				// Получателя нет. Сообщение дождётся его следующего hello:
+				// человек мог просто закрыть приложение. Остальные виды
+				// либо живут одним моментом (набор, росчерк), либо у стены
+				// свой путь сверки — их не копим.
+				if envelope.Kind == relay.KindMessage {
+					h.Hub.Queue(envelope.Recipient, stamped)
+					log.Printf("%s is offline, keeping %s from '%s' until next hello",
+						envelope.Recipient, envelope.Kind, client.Name())
+				} else {
 					log.Printf("%s is not here, dropping %s from '%s'",
 						envelope.Recipient, envelope.Kind, client.Name())
 				}

@@ -27,6 +27,19 @@ type Config struct {
 	// Room — общая комната. Пока одна на всех; когда понадобятся отдельные
 	// чаты, имя переедет в путь запроса.
 	Room string
+
+	// QueueTTL — сколько сообщение ждёт получателя, которого нет на релее.
+	// Ноль и меньше — не истекает; потолки по количеству всё равно
+	// ограничивают память.
+	QueueTTL time.Duration
+
+	// QueueMaxPerRecipient — сколько сообщений копить одному человеку.
+	// Переполнение вытесняет самые старые.
+	QueueMaxPerRecipient int
+
+	// QueueMaxTotal — потолок всей очереди. Общий, а не на получателя:
+	// память принадлежит процессу, а не отдельному человеку.
+	QueueMaxTotal int
 }
 
 func Load() Config {
@@ -37,6 +50,10 @@ func Load() Config {
 		MaxMessageBytes: int64(getEnvInt("MAX_MESSAGE_KB", 64)) * 1024,
 		AuthTimeout:     time.Duration(getEnvInt("AUTH_TIMEOUT_SEC", 10)) * time.Second,
 		Room:            getEnv("ROOM", "default"),
+
+		QueueTTL:             time.Duration(getEnvInt("QUEUE_TTL_SEC", 24*60*60)) * time.Second,
+		QueueMaxPerRecipient: getEnvInt("QUEUE_MAX_PER_RECIPIENT", 100),
+		QueueMaxTotal:        getEnvInt("QUEUE_MAX_TOTAL", 1000),
 	}
 }
 
