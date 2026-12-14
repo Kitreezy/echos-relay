@@ -1,10 +1,12 @@
 package relay
 
 import (
+	"context"
 	"log"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Client — одно подключение.
@@ -80,13 +82,32 @@ type Hub struct {
 	clients map[uint64]*Client
 	lastID  uint64
 
+	// queue — сообщения тем, кого сейчас нет. Единственное, что переживает
+	// уход клиента; перезапуск сервера она не переживает, как и всё здесь.
+	queue *OfflineQueue
+
 	// sendQueueSize — насколько клиент может отстать, прежде чем его отключат.
 	sendQueueSize int
 }
 
+// queuedDeliveryTimeout — сколько ждём, пока клиент разберёт накопленное.
+//
+// Дольше держать нельзя: это время соединение не читает входящее, а
+// остаток всё равно вернётся в очередь до следующего hello.
+const queuedDeliveryTimeout = 2 * time.Second
+
 func NewHub() *Hub {
+	return NewHubWithQueue(NewOfflineQueue(
+		DefaultQueueTTL,
+		DefaultQueueMaxPerRecipient,
+		DefaultQueueMaxTotal,
+	))
+}
+
+func NewHubWithQueue(queue *OfflineQueue) *Hub {
 	return &Hub{
 		clients:       make(map[uint64]*Client),
+		queue:         queue,
 		sendQueueSize: 32,
 	}
 }
@@ -212,8 +233,9 @@ func (h *Hub) Relay(data []byte, from *Client) {
 
 // RelayTo отправляет конверт одному получателю — по отпечатку его ключа.
 //
-// Если такого отпечатка на релее нет, конверт молча пропадает: очереди для
-// отсутствующих мы не держим, а клиент всё равно сохранил росчерк у себя.
+// Если такого отпечатка на релее нет, возвращает false: что с конвертом
+// делать дальше, решает вызывающий. Сообщения он оставляет в очереди, а
+// остальное живёт одним моментом и пропадает.
 //
 // Отправляется всем соединениям с этим отпечатком, а не первому попавшемуся:
 // в момент переподключения их бывает два, и угадывать живое незачем.
@@ -231,6 +253,39 @@ func (h *Hub) RelayTo(data []byte, recipient string, from *Client) bool {
 	}
 
 	return delivered
+}
+
+// Queue оставляет конверт получателю, которого сейчас нет на релее.
+func (h *Hub) Queue(recipient string, data []byte) {
+	h.queue.Put(recipient, data)
+}
+
+// DeliverQueued отдаёт накопленное клиенту, который только что представился.
+//
+// Вызывать строго после BroadcastPresence: собеседник должен сначала узнать
+// ключи всех, кто на связи, иначе не сможет открыть пришедшие сообщения.
+//
+// Отдача идёт по одному и ждёт места в канале: потерять сообщение, которое
+// человек ждал сутки, хуже, чем задержать чтение этого соединения. Если
+// клиент за это время не разобрал очередь, остаток вернётся в неё и будет
+// ждать следующего подключения.
+func (h *Hub) DeliverQueued(ctx context.Context, client *Client) {
+	recipient := client.Fingerprint()
+
+	h.queue.Drain(recipient, func(data []byte) bool {
+		select {
+		case client.Send <- data:
+			return true
+
+		case <-ctx.Done():
+			return false
+
+		case <-time.After(queuedDeliveryTimeout):
+			log.Printf("'%s' is too slow for queued delivery, keeping the rest",
+				client.Name())
+			return false
+		}
+	})
 }
 
 // enqueue кладёт в очередь клиента, не блокируясь.

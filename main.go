@@ -1,8 +1,8 @@
 // echos-relay — вебсокет-релей для echos.
 //
-// Принял соединение, запомнил имя, разослал остальным. Ничего не хранит:
-// ни истории, ни аккаунтов, ни базы. Всё состояние — список тех, кто сейчас
-// на связи, и живёт оно в памяти процесса.
+// Принял соединение, запомнил имя, разослал остальным. Истории и аккаунтов
+// не хранит, базы нет. Всё состояние живёт в памяти процесса: список тех,
+// кто сейчас на связи, и очередь сообщений тем, кого нет.
 package main
 
 import (
@@ -16,7 +16,11 @@ import (
 
 func main() {
 	cfg := config.Load()
-	hub := relay.NewHub()
+	hub := relay.NewHubWithQueue(relay.NewOfflineQueue(
+		cfg.QueueTTL,
+		cfg.QueueMaxPerRecipient,
+		cfg.QueueMaxTotal,
+	))
 
 	ws := &handlers.WS{Hub: hub, Cfg: cfg}
 

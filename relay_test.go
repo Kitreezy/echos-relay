@@ -28,7 +28,13 @@ func startRelay(t *testing.T) string {
 	cfg.PongTimeout = time.Second
 	cfg.AuthTimeout = 500 * time.Millisecond
 
-	ws := &handlers.WS{Hub: relay.NewHub(), Cfg: cfg}
+	hub := relay.NewHubWithQueue(relay.NewOfflineQueue(
+		cfg.QueueTTL,
+		cfg.QueueMaxPerRecipient,
+		cfg.QueueMaxTotal,
+	))
+
+	ws := &handlers.WS{Hub: hub, Cfg: cfg}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", handlers.Health)
@@ -516,6 +522,92 @@ func TestEnvelopeForAbsentRecipientIsDropped(t *testing.T) {
 			t.Fatal("stroke for an absent recipient was delivered to someone else")
 		}
 	}
+}
+
+// expectNoKind читает в течение wait и падает, если нужный вид всё же
+// пришёл. Присутствие и прочие конверты не в счёт.
+func expectNoKind(t *testing.T, conn *websocket.Conn, kind relay.Kind, wait time.Duration) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+
+	for {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			return
+		}
+
+		envelope, err := relay.Decode(data)
+		if err == nil && envelope.Kind == kind {
+			t.Fatalf("received %s that should not have been delivered", kind)
+		}
+	}
+}
+
+// Сообщение отсутствующему не пропадает: оно ждёт его следующего hello и
+// приходит ровно один раз.
+func TestMessageForOfflineRecipientIsDeliveredOnReconnect(t *testing.T) {
+	url := startRelay(t)
+
+	alice := dial(t, url)
+	introduce(t, alice, "Alice")
+	receiveKind(t, alice, relay.KindPresence)
+
+	send(t, alice, relay.Envelope{
+		Kind:      relay.KindMessage,
+		Recipient: fingerprintOf("Bob"),
+		Payload:   []byte(`{"id":"42","text":"привет"}`),
+	})
+
+	// Даём серверу положить сообщение в очередь до появления Bob. Если
+	// успеем наоборот, сработает обычная доставка — результат тот же.
+	time.Sleep(150 * time.Millisecond)
+
+	bob := dial(t, url)
+	introduce(t, bob, "Bob")
+
+	envelope := receiveKind(t, bob, relay.KindMessage)
+	if envelope.Sender != fingerprintOf("Alice") {
+		t.Fatalf("expected Alice's fingerprint as sender, got %q", envelope.Sender)
+	}
+	if string(envelope.Payload) != `{"id":"42","text":"привет"}` {
+		t.Fatalf("queued payload mangled: %s", envelope.Payload)
+	}
+
+	// Очередь отдаёт один раз: то же подключение после реконнекта уже
+	// ничего не получает.
+	bob.Close(websocket.StatusNormalClosure, "")
+
+	again := dial(t, url)
+	introduce(t, again, "Bob")
+	receiveKind(t, again, relay.KindPresence)
+
+	expectNoKind(t, again, relay.KindMessage, 500*time.Millisecond)
+}
+
+// Быстрые события очередью не копятся: запоздавший росчерк никому не нужен,
+// у стены свой путь сверки.
+func TestStrokeForOfflineRecipientIsNotQueued(t *testing.T) {
+	url := startRelay(t)
+
+	alice := dial(t, url)
+	introduce(t, alice, "Alice")
+	receiveKind(t, alice, relay.KindPresence)
+
+	send(t, alice, relay.Envelope{
+		Kind:      relay.KindStroke,
+		Recipient: fingerprintOf("Bob"),
+		Payload:   []byte(`{"points":[]}`),
+	})
+
+	time.Sleep(150 * time.Millisecond)
+
+	bob := dial(t, url)
+	introduce(t, bob, "Bob")
+	receiveKind(t, bob, relay.KindPresence)
+
+	expectNoKind(t, bob, relay.KindStroke, 300*time.Millisecond)
 }
 
 func TestUnsignedHelloIsRejected(t *testing.T) {
